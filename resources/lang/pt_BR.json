@@ -1,0 +1,14 @@
+{
+    "Active sessions": "Sessões ativas",
+    "Where your account is signed in. Sign out the sessions you don't recognize.": "Onde sua conta está conectada. Encerre as sessões que você não reconhece.",
+    "This device": "Este dispositivo",
+    "Sign out": "Encerrar",
+    "Sign out this session?": "Encerrar esta sessão?",
+    "Sign out all other sessions?": "Encerrar todas as outras sessões?",
+    "Sign out other sessions": "Encerrar as outras sessões",
+    "The sessions were signed out.": "As sessões foram encerradas.",
+    "Please confirm your password before signing out your other sessions.": "Confirme sua senha antes de encerrar suas outras sessões.",
+    "Other sessions were signed out": "As outras sessões foram encerradas",
+    "Unknown device": "Dispositivo desconhecido",
+    "Unknown IP": "IP desconhecido"
+}
