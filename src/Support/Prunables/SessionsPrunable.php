@@ -9,10 +9,10 @@ class SessionsPrunable implements Prunable
 {
     public function prune(array $fortresses, ?int $days = null): int
     {
-        return app(AuthenticatedSessions::class)->prune();
+        return app(AuthenticatedSessions::class)->prune($days ?? (int) (config('guardian-sessions.prune.remembered_sessions_days') ?? 400));
     }
 
-    public function describe(int $count): string
+    public function describeCount(int $count): string
     {
         return "{$count} session(s)";
     }

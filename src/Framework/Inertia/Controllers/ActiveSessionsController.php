@@ -5,13 +5,11 @@ namespace Datalogix\GuardianSessions\Framework\Inertia\Controllers;
 use Datalogix\Guardian\Exceptions\PasswordConfirmationException;
 use Datalogix\Guardian\Framework\Inertia\Controllers\PageController;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Response\Redirector;
-use Datalogix\GuardianSessions\Actions\SignOutSessions;
+use Datalogix\GuardianSessions\Actions\LogoutSessions;
 use Datalogix\GuardianSessions\SessionsPlugin;
 use Datalogix\GuardianSessions\Support\Auth\AuthenticatedSessions;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Session;
 
 class ActiveSessionsController extends PageController
 {
@@ -23,8 +21,8 @@ class ActiveSessionsController extends PageController
     public static function endpoints(): array
     {
         return [
-            'destroy-others' => ['delete', '', 'signOutOthers'],
-            'destroy' => ['delete', '/{session}', 'signOut', ['session' => '[0-9]+']],
+            'destroy-others' => ['delete', '', 'logoutOthers'],
+            'destroy' => ['delete', '/{session}', 'logout', ['session' => '[0-9]+']],
         ];
     }
 
@@ -35,24 +33,33 @@ class ActiveSessionsController extends PageController
         $sessions = $user instanceof Model ? app(AuthenticatedSessions::class)->list(Guardian::getCurrentOrDefaultFortress(), $user) : [];
 
         return [
-            'sessions' => array_map(fn (array $session) => [
+            'sessions' => array_map(fn (array $session): array => [
                 ...$session,
-                'signOutUrl' => $feature->getEndpointUrl('destroy', ['session' => $session['id']]),
+                'logoutUrl' => $feature->getEndpointUrl('destroy', ['session' => $session['id']]),
             ], $sessions),
         ];
     }
 
-    public function signOutOthers(Request $request)
+    /**
+     * @return mixed
+     */
+    public function logoutOthers(Request $request)
     {
-        return $this->signOutSessions($request);
+        return $this->logoutSessions($request);
     }
 
-    public function signOut(Request $request, int $session)
+    /**
+     * @return mixed
+     */
+    public function logout(Request $request, int $session)
     {
-        return $this->signOutSessions($request, $session);
+        return $this->logoutSessions($request, $session);
     }
 
-    protected function signOutSessions(Request $request, ?int $id = null)
+    /**
+     * @return mixed
+     */
+    protected function logoutSessions(Request $request, ?int $id = null)
     {
         $user = Guardian::user();
 
@@ -61,19 +68,15 @@ class ActiveSessionsController extends PageController
         }
 
         try {
-            $count = app(SignOutSessions::class)($user, $id);
+            $count = app(LogoutSessions::class)($user, $id);
         } catch (PasswordConfirmationException $exception) {
-            $url = Guardian::passwordConfirmationUrl() ?? throw $exception;
-
-            Session::put('url.intended', SessionsPlugin::get()->activeSessionsUrl());
-
-            return Redirector::redirect($url);
+            return Guardian::redirectToPasswordConfirmation($exception, SessionsPlugin::get()->getActiveSessionsUrl());
         }
 
         if ($count === 0) {
             return back();
         }
 
-        return $this->respond(app(SessionsPlugin::get()->getActiveSessionsFeature()->getResponse()), $request);
+        return $this->respond(SessionsPlugin::get()->getActiveSessionsFeature()->makeResponse(), $request);
     }
 }

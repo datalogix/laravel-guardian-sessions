@@ -3,17 +3,23 @@
 namespace Datalogix\GuardianSessions\Tests\Feature;
 
 use Datalogix\Guardian\Fortress;
-use Datalogix\GuardianSessions\Tests\TestCase;
+use Datalogix\GuardianSessions\SessionsPlugin;
+use Illuminate\Console\Scheduling\Schedule;
 
-class GuardianServiceProviderTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    public function test_the_migration_is_not_loaded_without_the_plugin(): void
-    {
-        $this->assertStringNotContainsString('create_authenticated_sessions_table', implode('|', $this->app->make('migrator')->paths()));
-    }
-}
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(SessionsPlugin::make())]);
+});
+
+test('the sessions migration is loaded', function () {
+    expect(implode('|', $this->loadedMigrations()))->toContain('create_authenticated_sessions_table');
+});
+
+test('session pruning is scheduled daily', function () {
+    $events = collect($this->app->make(Schedule::class)->events())
+        ->map(fn ($event) => $event->command ?? '')
+        ->implode('|');
+
+    expect($events)->toContain('guardian:prune');
+});

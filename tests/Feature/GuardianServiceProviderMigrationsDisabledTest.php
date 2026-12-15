@@ -4,26 +4,17 @@ namespace Datalogix\GuardianSessions\Tests\Feature;
 
 use Datalogix\Guardian\Fortress;
 use Datalogix\GuardianSessions\SessionsPlugin;
-use Datalogix\GuardianSessions\Tests\TestCase;
 
-class GuardianServiceProviderMigrationsDisabledTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->plugin(SessionsPlugin::make())];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    protected function getEnvironmentSetUp($app): void
-    {
-        parent::getEnvironmentSetUp($app);
+defineEnvironment(function ($app) {
+    $app['config']->set('guardian.migrations', false);
 
-        $app['config']->set('guardian.migrations', false);
-    }
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(SessionsPlugin::make())]);
+});
 
-    public function test_the_migration_is_not_loaded_when_disabled(): void
-    {
-        $paths = implode('|', $this->app->make('migrator')->paths());
+test('the migration is not loaded when disabled', function () {
+    $paths = implode('|', $this->loadedMigrations());
 
-        $this->assertStringNotContainsString('create_authenticated_sessions_table', $paths);
-    }
-}
+    expect($paths)->not->toContain('create_authenticated_sessions_table');
+});

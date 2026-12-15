@@ -2,8 +2,8 @@
 
 namespace Datalogix\GuardianSessions\Http\Responses;
 
-use Datalogix\Guardian\Response\Notifier;
-use Datalogix\Guardian\Response\Redirector;
+use Datalogix\Guardian\Support\Routing\Redirector;
+use Datalogix\Guardian\Support\Status;
 use Datalogix\GuardianSessions\SessionsPlugin;
 use Illuminate\Contracts\Support\Responsable;
 
@@ -11,8 +11,8 @@ class ActiveSessionsResponse implements Responsable
 {
     public function toResponse($request)
     {
-        Notifier::notify('The sessions were signed out.', 'success');
+        Status::flash('The sessions were logged out.', 'success');
 
-        return Redirector::redirect(SessionsPlugin::get()->activeSessionsUrl());
+        return Redirector::redirect(SessionsPlugin::get()->getActiveSessionsUrl());
     }
 }

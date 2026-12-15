@@ -2,25 +2,20 @@
 
 namespace Datalogix\GuardianSessions\Tests\Feature;
 
-use Datalogix\GuardianPluginKit\Support\AuthenticatableType;
+use Datalogix\Guardian\Support\Database\AuthenticatableType;
 use Datalogix\GuardianSessions\Support\Auth\AuthenticatedSessions;
-use Datalogix\GuardianSessions\Tests\TestCase;
 use Illuminate\Support\Facades\Cache;
 
-class ConfigTest extends TestCase
-{
-    public function test_the_security_counters_use_the_configured_cache_store(): void
-    {
-        config([
-            'cache.stores.guardian' => ['driver' => 'array'],
-            'guardian.cache_store' => 'guardian',
-        ]);
+test('the security counters use the configured cache store', function () {
+    config([
+        'cache.stores.guardian' => ['driver' => 'array'],
+        'guardian.cache_store' => 'guardian',
+    ]);
 
-        $user = $this->createUser();
-        app(AuthenticatedSessions::class)->revokeEverywhere($user);
-        $key = 'guardian:sessions-revoked:'.AuthenticatableType::of($user).':'.$user->getKey();
+    $user = $this->createUser();
+    app(AuthenticatedSessions::class)->revokeEverywhere($user);
+    $key = 'guardian:sessions-revoked:'.AuthenticatableType::of($user).':'.$user->getKey();
 
-        $this->assertNotNull(Cache::store('guardian')->get($key));
-        $this->assertNull(Cache::store()->get($key));
-    }
-}
+    expect(Cache::store('guardian')->get($key))->not->toBeNull();
+    expect(Cache::store()->get($key))->toBeNull();
+});

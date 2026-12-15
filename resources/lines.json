@@ -1,11 +1,14 @@
 [
     "Active sessions",
-    "Sign out",
-    "Sign out all other sessions?",
-    "Sign out other sessions",
-    "Sign out this session?",
+    "Last active from :ip",
+    "Log out",
+    "Log out all other sessions?",
+    "Log out other sessions",
+    "Log out this session?",
+    "Logged in :time",
+    "Remembered session",
     "This device",
     "Unknown IP",
     "Unknown device",
-    "Where your account is signed in. Sign out the sessions you don't recognize."
+    "Where your account is logged in. Log out the sessions you don't recognize."
 ]

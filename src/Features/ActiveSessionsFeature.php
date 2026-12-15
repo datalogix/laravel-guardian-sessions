@@ -7,11 +7,6 @@ use Datalogix\GuardianSessions\Http\Responses\ActiveSessionsResponse;
 
 class ActiveSessionsFeature extends Feature
 {
-    protected function defaultRouteAction()
-    {
-        return $this->resolveComponent('active-sessions');
-    }
-
     protected function defaultRouteSlug(): string
     {
         return 'account/sessions';
@@ -27,23 +22,24 @@ class ActiveSessionsFeature extends Feature
         return ActiveSessionsResponse::class;
     }
 
+    // No route or action of the page reads a limit: logging the other sessions out asks for the password instead.
     protected function defaultMaxAttempts(): int|false
     {
-        return 10;
+        return false;
     }
 
-    public function usesSignedInLayout(): bool
+    public function usesAuthenticatedLayout(): bool
     {
         return true;
     }
 
-    protected function pageName(): string
+    protected function page(): string
     {
         return 'active-sessions';
     }
 
     public function registerRoutes(): void
     {
-        $this->registerPageRoute($this->getRouteSlug(), $this->fortress->getAuthenticatedRouteMiddleware());
+        $this->registerPageRoute($this->getRouteSlug(), $this->fortress->getAuthenticatedMiddleware());
     }
 }

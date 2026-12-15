@@ -4,39 +4,34 @@ namespace Datalogix\GuardianSessions\Tests\Feature\Commands;
 
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
-use Datalogix\GuardianPluginKit\Testing\Fixtures\Plugins\RecordingPrunable;
+use Datalogix\Guardian\Testing\Fixtures\Prunables\RecordingPrunable;
 use Datalogix\GuardianSessions\SessionsPlugin;
 use Datalogix\GuardianSessions\Support\Auth\AuthenticatedSessions;
-use Datalogix\GuardianSessions\Tests\TestCase;
 use Illuminate\Support\Facades\DB;
 
-class PruneCommandTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->plugin(SessionsPlugin::make())->prunable('plans', RecordingPrunable::class)];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    public function test_it_prunes_the_sessions_with_the_rest(): void
-    {
-        $fortress = Guardian::getCurrentOrDefaultFortress();
-        $user = $this->createUser();
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(SessionsPlugin::make())->prunable('plans', RecordingPrunable::class)]);
+});
 
-        app(AuthenticatedSessions::class)->start($fortress, $user);
-        DB::table('authenticated_sessions')->update(['revoked_at' => now()]);
-        $this->travel(91)->days();
+it('prunes the sessions with the rest', function () {
+    $fortress = Guardian::getCurrentOrDefaultFortress();
+    $user = $this->createUser();
 
-        $this->artisan('guardian:prune')
-            ->expectsOutput('Pruned 1 session(s) and 3 plan(s).')
-            ->assertSuccessful();
+    app(AuthenticatedSessions::class)->start($fortress, $user);
+    DB::table('guardian_authenticated_sessions')->update(['revoked_at' => now()]);
+    $this->travel(91)->days();
 
-        $this->assertSame(0, DB::table('authenticated_sessions')->count());
-    }
+    $this->artisan('guardian:prune')
+        ->expectsOutput('Pruned 1 session(s) and 3 plan(s).')
+        ->assertSuccessful();
 
-    public function test_the_sessions_are_named_among_what_can_be_pruned(): void
-    {
-        $this->artisan('guardian:prune', ['--days' => ['events=5']])
-            ->expectsOutput('There is nothing named [events] to prune: use one of sessions, plans.')
-            ->assertFailed();
-    }
-}
+    expect(DB::table('guardian_authenticated_sessions')->count())->toBe(0);
+});
+
+test('the sessions are named among what can be pruned', function () {
+    $this->artisan('guardian:prune', ['--days' => ['events=5']])
+        ->expectsOutput('There is nothing named [events] to prune: use one of sessions, plans.')
+        ->assertFailed();
+});

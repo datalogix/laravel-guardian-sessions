@@ -6,10 +6,10 @@ use Datalogix\Guardian\Exceptions\PasswordConfirmationException;
 
 class SessionsPasswordConfirmationException extends PasswordConfirmationException
 {
-    public static function requiredForSigningOutSessions(): static
+    public static function requiredForLoggingOutSessions(): static
     {
         return static::withMessages([
-            'password' => [__('Please confirm your password before signing out your other sessions.')],
+            'password' => [__('Please confirm your password before logging out your other sessions.')],
         ]);
     }
 }

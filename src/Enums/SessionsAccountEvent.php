@@ -3,23 +3,22 @@
 namespace Datalogix\GuardianSessions\Enums;
 
 use Datalogix\Guardian\Contracts\AccountEventType;
+use Datalogix\Guardian\Enums\Concerns\HasAccountEventDefaults;
 
 enum SessionsAccountEvent: string implements AccountEventType
 {
-    case SessionsSignedOut = 'sessions_signed_out';
+    use HasAccountEventDefaults;
 
-    public function isKeptByDefault(): bool
-    {
-        return true;
-    }
-
-    public function isFailure(): bool
-    {
-        return false;
-    }
+    case SessionsLoggedOut = 'sessions_logged_out';
 
     public function describe(array $details = []): string
     {
-        return __('Other sessions were signed out');
+        $count = $details['count'] ?? null;
+
+        return match (true) {
+            ! is_int($count) => __('Other sessions were logged out'),
+            $count === 1 => __('Another session was logged out'),
+            default => __(':count other sessions were logged out', ['count' => $count]),
+        };
     }
 }

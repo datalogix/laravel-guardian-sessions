@@ -4,77 +4,34 @@ namespace Datalogix\GuardianSessions\Support\Auth;
 
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Support\RequestOrigin;
-use Datalogix\GuardianPluginKit\Support\AuthenticatableType;
-use Datalogix\GuardianPluginKit\Support\Concerns\ForgetsUsers;
-use Datalogix\GuardianPluginKit\Support\DeviceName;
-use Datalogix\GuardianPluginKit\Support\HumanTime;
+use Datalogix\Guardian\Support\Database\AuthenticatableType;
+use Datalogix\Guardian\Support\Database\ForgetsUsers;
+use Datalogix\Guardian\Support\Database\HasTable;
+use Datalogix\Guardian\Support\Database\UserAttributes;
+use Datalogix\Guardian\Support\HumanTime;
+use Datalogix\Guardian\Support\Requests\DeviceName;
+use Datalogix\Guardian\Support\Requests\IpLocation;
+use Datalogix\Guardian\Support\Requests\RequestOrigin;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Str;
 
 /**
- * Where each user is signed in. A row per session, found by a token the session keeps:
+ * Where each user is logged in. A row per session, found by a token the session keeps:
  * the session id changes, and the session store may not be the database.
  */
 class AuthenticatedSessions
 {
-    use ForgetsUsers;
+    use ForgetsUsers, HasTable;
 
     public const TOUCH_INTERVAL = 60;
 
-    public const SESSION_KEY_PREFIX = 'guardian_session_';
-
-    public const SIGNED_IN_AT_KEY_PREFIX = 'guardian_signed_in_at_';
-
-    /**
-     * The tables found, by connection: once there, they stay, so each request needn't ask the schema.
-     *
-     * @var array<string, true>
-     */
-    protected static array $available = [];
-
     public function table(): string
     {
-        return config('guardian-sessions.table') ?? 'authenticated_sessions';
-    }
-
-    public function connectionName(): ?string
-    {
-        return config('guardian.database_connection');
-    }
-
-    protected function query(): Builder
-    {
-        return DB::connection($this->connectionName())->table($this->table());
-    }
-
-    /**
-     * Remembered once found, for the process: a missing table is looked for again, as a migration may create it.
-     */
-    public function isAvailable(): bool
-    {
-        $key = $this->connectionName().'|'.$this->table();
-
-        if (isset(static::$available[$key])) {
-            return true;
-        }
-
-        if (! Schema::connection($this->connectionName())->hasTable($this->table())) {
-            return false;
-        }
-
-        return static::$available[$key] = true;
-    }
-
-    public static function flushState(): void
-    {
-        static::$available = [];
+        return config('guardian-sessions.tables.authenticated_sessions') ?? 'guardian_authenticated_sessions';
     }
 
     public function start(Fortress $fortress, Model $user, bool $remembered = false): void
@@ -85,15 +42,22 @@ class AuthenticatedSessions
 
         $token = Str::random(40);
         $now = now();
+        $ip = RequestOrigin::ip();
+        $userAgent = RequestOrigin::userAgent();
+        $location = IpLocation::current();
 
         $this->query()->insert([
             'fortress_id' => $fortress->getId(),
             'auth_guard' => $fortress->getGuard(),
             'authenticatable_type' => AuthenticatableType::of($user),
-            'authenticatable_id' => (string) $user->getAuthIdentifier(),
+            'authenticatable_id' => UserAttributes::keyOf($user),
             'token_hash' => hash('sha256', $token),
-            'ip_address' => RequestOrigin::ip(),
-            'user_agent' => RequestOrigin::userAgent(),
+            'ip_address' => $ip,
+            'user_agent' => $userAgent,
+            'location' => $location,
+            'last_ip_address' => $ip,
+            'last_user_agent' => $userAgent,
+            'last_location' => $location,
             'remembered' => $remembered,
             'last_active_at' => $now,
             'created_at' => $now,
@@ -104,9 +68,9 @@ class AuthenticatedSessions
     }
 
     /**
-     * False once the session was signed out from elsewhere. A session without a token, signed in
+     * False once the session was logged out from elsewhere. A session without a token, logged in
      * before the feature, by a "remember me" cookie or by a fortress without it, is started here,
-     * unless the user's sessions were signed out since: it would have had a row to revoke.
+     * unless the user's sessions were logged out since: it would have had a row to revoke.
      */
     public function check(Fortress $fortress, Model $user): bool
     {
@@ -117,7 +81,7 @@ class AuthenticatedSessions
         $token = Session::get($this->sessionKey($fortress));
 
         if (! is_string($token)) {
-            if ($this->wasRevokedSinceSignIn($fortress, $user)) {
+            if ($this->wasRevokedSinceLogin($fortress, $user)) {
                 return false;
             }
 
@@ -133,10 +97,12 @@ class AuthenticatedSessions
             return false;
         }
 
+        // The login's origin stays: a session taken elsewhere would otherwise rewrite it to its own.
         if ($row->last_active_at === null || now()->subSeconds(static::TOUCH_INTERVAL)->greaterThan($row->last_active_at)) {
             $this->query()->where('id', $row->id)->update([
-                'ip_address' => RequestOrigin::ip(),
-                'user_agent' => RequestOrigin::userAgent(),
+                'last_ip_address' => RequestOrigin::ip(),
+                'last_user_agent' => RequestOrigin::userAgent(),
+                'last_location' => IpLocation::current(),
                 'last_active_at' => now(),
                 'updated_at' => now(),
             ]);
@@ -155,7 +121,7 @@ class AuthenticatedSessions
     }
 
     /**
-     * Every fortress this session is signed in to: invalidating it signs all of them out.
+     * Every fortress this session is logged in to: invalidating it logs all of them out.
      */
     public function endEverywhere(): void
     {
@@ -165,7 +131,9 @@ class AuthenticatedSessions
     }
 
     /**
-     * @return array<int, array{id: int, device: ?string, ip_address: ?string, last_active_at: ?string, last_active: ?array{ago: string, at: string}, current: bool}>
+     * Where each session logged in from, and where it was last active from.
+     *
+     * @return array<int, array{id: int, device: ?string, ip_address: ?string, location: ?string, last_device: ?string, last_ip_address: ?string, last_location: ?string, remembered: bool, created_at: ?string, logged_in: ?array{ago: string, at: string}, last_active_at: ?string, last_active: ?array{ago: string, at: string}, current: bool}>
      */
     public function list(Fortress $fortress, Model $user): array
     {
@@ -176,14 +144,21 @@ class AuthenticatedSessions
         $current = $this->currentTokenHash($fortress);
 
         return $this->active($this->scopeForUser($fortress, $user))
-            ->orderByDesc('last_active_at')
-            ->get(['id', 'token_hash', 'ip_address', 'user_agent', 'last_active_at'])
-            ->map(fn (object $row) => [
+            ->latest('last_active_at')
+            ->get(['id', 'token_hash', 'ip_address', 'user_agent', 'location', 'last_ip_address', 'last_user_agent', 'last_location', 'remembered', 'created_at', 'last_active_at'])
+            ->map(fn (object $row): array => [
                 'id' => (int) $row->id,
                 'device' => DeviceName::fromUserAgent($row->user_agent),
                 'ip_address' => $row->ip_address,
+                'location' => $row->location,
+                'last_device' => DeviceName::fromUserAgent($row->last_user_agent),
+                'last_ip_address' => $row->last_ip_address,
+                'last_location' => $row->last_location,
+                'remembered' => (bool) $row->remembered,
+                'created_at' => $row->created_at,
+                'logged_in' => app(HumanTime::class)->describe($row->created_at),
                 'last_active_at' => $row->last_active_at,
-                'last_active' => HumanTime::describe($row->last_active_at),
+                'last_active' => app(HumanTime::class)->describe($row->last_active_at),
                 'current' => $current !== null && hash_equals($row->token_hash, $current),
             ])
             ->all();
@@ -192,7 +167,7 @@ class AuthenticatedSessions
     /**
      * Those still active in every fortress, for the export of the data of the user.
      *
-     * @return array<int, array{fortress_id: string, device: ?string, ip_address: ?string, last_active_at: ?string}>
+     * @return array<int, array{fortress_id: string, device: ?string, ip_address: ?string, location: ?string, last_device: ?string, last_ip_address: ?string, last_location: ?string, remembered: bool, created_at: ?string, last_active_at: ?string}>
      */
     public function listEverywhere(Model $user): array
     {
@@ -202,20 +177,26 @@ class AuthenticatedSessions
 
         return $this->active($this->query()
             ->whereIn('authenticatable_type', AuthenticatableType::candidates($user))
-            ->where('authenticatable_id', (string) $user->getAuthIdentifier()))
-            ->orderByDesc('last_active_at')
-            ->get(['fortress_id', 'ip_address', 'user_agent', 'last_active_at'])
-            ->map(fn (object $row) => [
+            ->where('authenticatable_id', UserAttributes::keyOf($user)))
+            ->latest('last_active_at')
+            ->get(['fortress_id', 'ip_address', 'user_agent', 'location', 'last_ip_address', 'last_user_agent', 'last_location', 'remembered', 'created_at', 'last_active_at'])
+            ->map(fn (object $row): array => [
                 'fortress_id' => $row->fortress_id,
-                'device' => DeviceName::fromUserAgent($row->user_agent, translated: false),
+                'device' => DeviceName::storableFromUserAgent($row->user_agent),
                 'ip_address' => $row->ip_address,
+                'location' => $row->location,
+                'last_device' => DeviceName::storableFromUserAgent($row->last_user_agent),
+                'last_ip_address' => $row->last_ip_address,
+                'last_location' => $row->last_location,
+                'remembered' => (bool) $row->remembered,
+                'created_at' => $row->created_at,
                 'last_active_at' => $row->last_active_at,
             ])
             ->all();
     }
 
     /**
-     * Whether that other session was signed in with "remember me", whose cookie would sign it back in.
+     * Whether that other session was logged in with "remember me", whose cookie would log it back in.
      */
     public function isRemembered(Fortress $fortress, Model $user, int $id): bool
     {
@@ -263,7 +244,7 @@ class AuthenticatedSessions
 
         return $this->query()
             ->whereIn('authenticatable_type', AuthenticatableType::candidates($user))
-            ->where('authenticatable_id', (string) $user->getAuthIdentifier())
+            ->where('authenticatable_id', UserAttributes::keyOf($user))
             ->whereNull('revoked_at')
             ->update(['revoked_at' => now(), 'updated_at' => now()]);
     }
@@ -281,17 +262,17 @@ class AuthenticatedSessions
 
         return $this->withoutCurrent($this->query()
             ->whereIn('authenticatable_type', AuthenticatableType::candidates($user))
-            ->where('authenticatable_id', (string) $user->getAuthIdentifier()))
+            ->where('authenticatable_id', UserAttributes::keyOf($user)))
             ->whereNull('revoked_at')
             ->update(['revoked_at' => now(), 'updated_at' => now()]);
     }
 
     /**
-     * When this browser signed in to the guard, whichever way: Laravel's `Login` event.
+     * When this browser logged in to the guard, whichever way: Laravel's `Login` event.
      */
-    public function markSignedIn(string $guard): void
+    public function markLoggedIn(string $guard): void
     {
-        Session::put(static::SIGNED_IN_AT_KEY_PREFIX.$guard, now()->getTimestamp());
+        Session::put(static::loggedInAtKey($guard), now()->getTimestamp());
     }
 
     /**
@@ -302,7 +283,7 @@ class AuthenticatedSessions
         $this->cache()->put($this->revokedKey($user), now()->getTimestamp(), now()->addMinutes((int) config('session.lifetime', 120)));
     }
 
-    protected function wasRevokedSinceSignIn(Fortress $fortress, Model $user): bool
+    protected function wasRevokedSinceLogin(Fortress $fortress, Model $user): bool
     {
         $revokedAt = $this->cache()->get($this->revokedKey($user));
 
@@ -310,14 +291,14 @@ class AuthenticatedSessions
             return false;
         }
 
-        $signedInAt = Session::get(static::SIGNED_IN_AT_KEY_PREFIX.$fortress->getGuard());
+        $loggedInAt = Session::get(static::loggedInAtKey($fortress->getGuard()));
 
-        return ! is_int($signedInAt) || $signedInAt <= $revokedAt;
+        return ! is_int($loggedInAt) || $loggedInAt <= $revokedAt;
     }
 
     protected function revokedKey(Model $user): string
     {
-        return 'guardian:sessions-revoked:'.AuthenticatableType::of($user).':'.$user->getAuthIdentifier();
+        return 'guardian:sessions-revoked:'.AuthenticatableType::of($user).':'.UserAttributes::keyOf($user);
     }
 
     protected function cache(): Repository
@@ -325,24 +306,38 @@ class AuthenticatedSessions
         return Cache::store(config('guardian.cache_store'));
     }
 
-    public function prune(): int
+    /**
+     * Those logged out, those idle for longer than twice `session.lifetime`, and the remembered ones idle
+     * for longer than `$rememberedDays`.
+     */
+    public function prune(int $rememberedDays): int
     {
         if (! $this->isAvailable()) {
             return 0;
         }
 
         // Twice the lifetime: a row is touched only on the routes with the middleware, so a session still
-        // in use elsewhere may look idle, and one without its row is taken as signed out.
+        // in use elsewhere may look idle, and one without its row is taken as logged out.
         return $this->query()
             ->where(fn ($query) => $query
                 ->whereNotNull('revoked_at')
-                ->orWhere('last_active_at', '<', now()->subMinutes(2 * (int) config('session.lifetime', 120))))
+                ->orWhere(fn ($query) => $query
+                    ->where('remembered', false)
+                    ->where('last_active_at', '<', now()->subMinutes(2 * (int) config('session.lifetime', 120))))
+                ->orWhere(fn ($query) => $query
+                    ->where('remembered', true)
+                    ->where('last_active_at', '<', now()->subDays($rememberedDays))))
             ->delete();
     }
 
+    /**
+     * A remembered browser stays listed once idle: its "remember me" cookie can still log it back in.
+     */
     protected function active(Builder $query): Builder
     {
-        return $query->whereNull('revoked_at')->where('last_active_at', '>=', $this->idleCutoff());
+        return $query->whereNull('revoked_at')->where(fn ($query) => $query
+            ->where('remembered', true)
+            ->orWhere('last_active_at', '>=', $this->idleCutoff()));
     }
 
     protected function idleCutoff(): mixed
@@ -351,7 +346,7 @@ class AuthenticatedSessions
     }
 
     /**
-     * This browser keeps one token per fortress it is signed in to: none of them is another session.
+     * This browser keeps one token per fortress it is logged in to: none of them is another session.
      */
     protected function withoutCurrent(Builder $query): Builder
     {
@@ -365,9 +360,9 @@ class AuthenticatedSessions
      */
     protected function currentTokenHashes(): array
     {
-        return collect(Session::all())
-            ->filter(fn (mixed $token, string|int $key) => str_starts_with((string) $key, static::SESSION_KEY_PREFIX) && is_string($token))
-            ->map(fn (string $token) => hash('sha256', $token))
+        return collect(Guardian::getFortresses())
+            ->map(fn (Fortress $fortress): ?string => $this->currentTokenHash($fortress))
+            ->filter()
             ->values()
             ->all();
     }
@@ -385,11 +380,20 @@ class AuthenticatedSessions
             ->where('fortress_id', $fortress->getId())
             ->where('auth_guard', $fortress->getGuard())
             ->whereIn('authenticatable_type', AuthenticatableType::candidates($user))
-            ->where('authenticatable_id', (string) $user->getAuthIdentifier());
+            ->where('authenticatable_id', UserAttributes::keyOf($user));
     }
 
     protected function sessionKey(Fortress $fortress): string
     {
-        return static::SESSION_KEY_PREFIX.$fortress->getId();
+        return $fortress->sessionKey('session-token');
+    }
+
+    /**
+     * Per guard, not per fortress: Laravel's `Login` event only knows the guard, and a login through any
+     * fortress on it, or outside Guardian, logs this session in to all of them.
+     */
+    protected static function loggedInAtKey(string $guard): string
+    {
+        return "guardian.guard.{$guard}.logged-in-at";
     }
 }
