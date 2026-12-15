@@ -6,7 +6,7 @@
 composer require datalogix/laravel-guardian-sessions
 ```
 
-Installation, options and pages: **[docs](docs/sessions.md)**
+Documentation: **[docs](docs/sessions.md)**
 
 ## Testing
 
