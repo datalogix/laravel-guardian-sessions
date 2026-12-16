@@ -20,5 +20,5 @@ afterEach(function () {
 test('rolling back finds the migration once no fortress uses the plugin', function () {
     $paths = implode('|', $this->loadedMigrations());
 
-    expect($paths)->toContain('create_authenticated_sessions_table');
+    expect($paths)->toContain('create_authenticated_sessions_table')->toContain('add_browser_hash_column_to_authenticated_sessions_table');
 });

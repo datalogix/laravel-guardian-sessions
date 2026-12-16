@@ -20,8 +20,9 @@ use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Str;
 
 /**
- * Where each user is logged in. A row per session, found by a token the session keeps:
- * the session id changes, and the session store may not be the database.
+ * Where each user is logged in. A row per session and fortress, found by a token the session keeps: the
+ * session id changes, and the session store may not be the database. The rows of one browser share its
+ * `browser_hash`, as the fortresses of a guard share its login.
  */
 class AuthenticatedSessions
 {
@@ -52,6 +53,7 @@ class AuthenticatedSessions
             'authenticatable_type' => AuthenticatableType::of($user),
             'authenticatable_id' => UserAttributes::keyOf($user),
             'token_hash' => hash('sha256', $token),
+            'browser_hash' => hash('sha256', $this->browserToken($fortress->getGuard())),
             'ip_address' => $ip,
             'user_agent' => $userAgent,
             'location' => $location,
@@ -204,20 +206,26 @@ class AuthenticatedSessions
             return false;
         }
 
-        return (bool) $this->withoutCurrent($this->scopeForUser($fortress, $user)->where('id', $id))->value('remembered');
+        // Its rows in the other fortresses of the guard count: the cookie is the guard's.
+        return $this->ofSameBrowser($fortress, $user, $id)?->where('remembered', true)->exists() ?? false;
     }
 
+    /**
+     * That other session in every fortress of the guard: it is logged in to all of them.
+     */
     public function revoke(Fortress $fortress, Model $user, int $id): bool
     {
         if (! $this->isAvailable()) {
             return false;
         }
 
-        return $this->withoutCurrent($this->scopeForUser($fortress, $user)->where('id', $id))
-            ->whereNull('revoked_at')
-            ->update(['revoked_at' => now(), 'updated_at' => now()]) > 0;
+        return ($this->ofSameBrowser($fortress, $user, $id)?->whereNull('revoked_at')->update(['revoked_at' => now(), 'updated_at' => now()]) ?? 0) > 0;
     }
 
+    /**
+     * In every fortress of the guard, even one the page doesn't list them in: those are logged in to all of
+     * them. Counts the browsers, not their rows.
+     */
     public function revokeOthers(Fortress $fortress, Model $user): int
     {
         if (! $this->isAvailable()) {
@@ -226,9 +234,12 @@ class AuthenticatedSessions
 
         $this->markRevoked($user);
 
-        return $this->withoutCurrent($this->scopeForUser($fortress, $user))
-            ->whereNull('revoked_at')
-            ->update(['revoked_at' => now(), 'updated_at' => now()]);
+        $query = $this->withoutCurrent($this->scopeForGuard($fortress, $user))->whereNull('revoked_at');
+        $count = (clone $query)->get(['token_hash', 'browser_hash'])->unique(fn (object $row): string => $row->browser_hash ?? $row->token_hash)->count();
+
+        $query->update(['revoked_at' => now(), 'updated_at' => now()]);
+
+        return $count;
     }
 
     /**
@@ -376,11 +387,51 @@ class AuthenticatedSessions
 
     protected function scopeForUser(Fortress $fortress, Model $user): Builder
     {
+        return $this->scopeForGuard($fortress, $user)->where('fortress_id', $fortress->getId());
+    }
+
+    /**
+     * Every fortress of the guard of this one: logged in to one, a browser is logged in to all of them.
+     */
+    protected function scopeForGuard(Fortress $fortress, Model $user): Builder
+    {
         return $this->query()
-            ->where('fortress_id', $fortress->getId())
             ->where('auth_guard', $fortress->getGuard())
             ->whereIn('authenticatable_type', AuthenticatableType::candidates($user))
             ->where('authenticatable_id', UserAttributes::keyOf($user));
+    }
+
+    /**
+     * The rows of the browser of that other session of the fortress, in every fortress of the guard; null when
+     * there is no such session. A row from before `browser_hash` only has itself.
+     */
+    protected function ofSameBrowser(Fortress $fortress, Model $user, int $id): ?Builder
+    {
+        $row = $this->withoutCurrent($this->scopeForUser($fortress, $user)->where('id', $id))->first(['id', 'browser_hash']);
+
+        if ($row === null) {
+            return null;
+        }
+
+        $query = $this->withoutCurrent($this->scopeForGuard($fortress, $user));
+
+        return $row->browser_hash === null ? $query->where('id', $row->id) : $query->where('browser_hash', $row->browser_hash);
+    }
+
+    /**
+     * Shared by the fortresses of the guard in this browser, kept until its session is invalidated: the tokens
+     * are one per fortress.
+     */
+    protected function browserToken(string $guard): string
+    {
+        $key = "guardian.guard.{$guard}.browser-token";
+        $token = Session::get($key);
+
+        if (! is_string($token)) {
+            Session::put($key, $token = Str::random(40));
+        }
+
+        return $token;
     }
 
     protected function sessionKey(Fortress $fortress): string
