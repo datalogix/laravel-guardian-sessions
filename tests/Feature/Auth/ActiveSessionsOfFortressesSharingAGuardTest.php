@@ -4,10 +4,12 @@ namespace Datalogix\GuardianSessions\Tests\Feature\Auth;
 
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
+use Datalogix\Guardian\Testing\Fixtures\Actions\ChangePassword;
 use Datalogix\Guardian\Testing\Fixtures\User;
 use Datalogix\GuardianSessions\Actions\LogoutSessions;
 use Datalogix\GuardianSessions\SessionsPlugin;
 use Datalogix\GuardianSessions\Support\Auth\AuthenticatedSessions;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Session;
 
@@ -79,6 +81,58 @@ test('logging out the other sessions ends one listed only in another fortress', 
     expect(stillLoggedInToTheApp($user, $browser))->toBeFalse();
 });
 
+/**
+ * Another browser of the user, logged in to the default fortress only, then this one, logged in to it too.
+ *
+ * @return array<string, mixed>
+ */
+function otherBrowserOnTheDefaultFortress(User $user): array
+{
+    $sessions = app(AuthenticatedSessions::class);
+    $sessions->start(Guardian::getFortress('default'), $user);
+    $browser = Session::all();
+
+    Session::flush();
+    $sessions->start(Guardian::getFortress('default'), $user);
+    test()->actingAs($user);
+    Guardian::markPasswordConfirmed();
+
+    return $browser;
+}
+
+test('the browser that logged the other sessions out stays logged in to the other fortresses of the guard', function () {
+    $user = $this->createUser();
+    $browser = otherBrowserOnTheDefaultFortress($user);
+    $thisBrowser = Session::all();
+
+    app(LogoutSessions::class)($user);
+
+    expect(stillLoggedInToTheApp($user, $thisBrowser))->toBeTrue();
+    expect(DB::table('guardian_authenticated_sessions')->whereNull('revoked_at')->distinct()->count('browser_hash'))->toBe(1);
+    expect(stillLoggedInToTheApp($user, $browser))->toBeFalse();
+});
+
+test('changing the password keeps this browser logged in to the other fortresses of the guard', function () {
+    $user = $this->createUser();
+    $browser = otherBrowserOnTheDefaultFortress($user);
+    $thisBrowser = Session::all();
+
+    app(ChangePassword::class)($user, 'new-password-123');
+
+    expect(stillLoggedInToTheApp($user, $thisBrowser))->toBeTrue();
+    expect(stillLoggedInToTheApp($user, $browser))->toBeFalse();
+});
+
+test('logging the user out everywhere logs this browser out of the other fortresses of the guard too', function () {
+    $user = $this->createUser();
+    otherBrowserOnTheDefaultFortress($user);
+    $thisBrowser = Session::all();
+
+    Guardian::logoutEverywhere($user);
+
+    expect(stillLoggedInToTheApp($user, $thisBrowser))->toBeFalse();
+});
+
 test('logging out one session ends it in every fortress of the guard', function () {
     $user = $this->createUser();
     $browser = otherBrowserOnBothFortresses($user);
@@ -87,6 +141,39 @@ test('logging out one session ends it in every fortress of the guard', function 
     expect(DB::table('guardian_authenticated_sessions')->whereNull('revoked_at')->count())->toBe(1);
     expect(stillLoggedInToTheApp($user, $browser))->toBeFalse();
 });
+
+test('logging out one session logs its browser out of the fortresses of the guard it has no session in yet', function () {
+    $user = $this->createUser();
+    $unrelated = otherBrowserOnTheDefaultFortress($user);
+    $browser = otherBrowserOnTheDefaultFortress($user);
+    $thisBrowser = Session::all();
+    $browserId = DB::table('guardian_authenticated_sessions')->where('token_hash', hash('sha256', data_get($browser, 'guardian.default.session-token')))->value('id');
+
+    app(LogoutSessions::class)($user, $browserId);
+
+    expect(stillLoggedInToTheApp($user, $browser))->toBeFalse();
+    expect(stillLoggedInToTheApp($user, $thisBrowser))->toBeTrue();
+    expect(stillLoggedInToTheApp($user, $unrelated))->toBeTrue();
+});
+
+test('a browser logged in again after its session was logged out is started in the other fortresses of the guard', function (bool $startingARow) {
+    $user = $this->createUser();
+    $browser = otherBrowserOnTheDefaultFortress($user);
+    app(LogoutSessions::class)($user, otherSessionOfTheDefaultFortress($user));
+
+    $this->travel(1)->seconds();
+    Session::flush();
+    Session::put($browser);
+    Session::forget('guardian.default.session-token');
+    Auth::login($user);
+
+    if ($startingARow) {
+        app(AuthenticatedSessions::class)->start(Guardian::getFortress('default'), $user);
+        Session::forget('guardian.guard.web.logged-in-at');
+    }
+
+    expect(app(AuthenticatedSessions::class)->check(Guardian::getFortress('app'), $user))->toBeTrue();
+})->with(['starting a row' => true, 'starting none' => false]);
 
 test('logging out one session remembered in another fortress ends its remember me', function () {
     $user = $this->createUser(['remember_token' => 'old-token']);

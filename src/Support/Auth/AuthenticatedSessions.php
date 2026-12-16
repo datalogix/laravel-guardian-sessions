@@ -15,9 +15,12 @@ use Datalogix\Guardian\Support\Requests\RequestOrigin;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Str;
+use stdClass;
 
 /**
  * Where each user is logged in. A row per session and fortress, found by a token the session keeps: the
@@ -72,7 +75,8 @@ class AuthenticatedSessions
     /**
      * False once the session was logged out from elsewhere. A session without a token, logged in
      * before the feature, by a "remember me" cookie or by a fortress without it, is started here,
-     * unless the user's sessions were logged out since: it would have had a row to revoke.
+     * unless its browser was logged out since in another fortress of the guard, or the user's sessions
+     * were from another browser: it would have had a row to revoke.
      */
     public function check(Fortress $fortress, Model $user): bool
     {
@@ -294,17 +298,45 @@ class AuthenticatedSessions
         $this->cache()->put($this->revokedKey($user), now()->getTimestamp(), now()->addMinutes((int) config('session.lifetime', 120)));
     }
 
+    /**
+     * Whether this session, without a token in the fortress, was logged out since it logged in: its browser in
+     * another fortress of the guard, or every session of the user from another browser.
+     */
     protected function wasRevokedSinceLogin(Fortress $fortress, Model $user): bool
     {
-        $revokedAt = $this->cache()->get($this->revokedKey($user));
+        $loggedInAt = Session::get(static::loggedInAtKey($fortress->getGuard()));
+        $loggedInAt = is_int($loggedInAt) ? $loggedInAt : null;
+        $rows = $this->ofThisBrowser($fortress, $user);
 
-        if (! is_int($revokedAt)) {
+        // The browser that logged the others out kept its rows: it stays logged in to the other fortresses of the guard.
+        if ($rows->contains(fn (object $row): bool => $row->revoked_at === null)) {
             return false;
         }
 
-        $loggedInAt = Session::get(static::loggedInAtKey($fortress->getGuard()));
+        // Logged out alone, from another fortress of the guard: a later login counts, even one starting no row.
+        $lastRevokedAt = $rows->max('revoked_at');
 
-        return ! is_int($loggedInAt) || $loggedInAt <= $revokedAt;
+        if ($lastRevokedAt !== null && ($loggedInAt === null || $loggedInAt <= Date::parse($lastRevokedAt)->getTimestamp())) {
+            return true;
+        }
+
+        $revokedAt = $this->cache()->get($this->revokedKey($user));
+
+        return is_int($revokedAt) && ($loggedInAt === null || $loggedInAt <= $revokedAt);
+    }
+
+    /**
+     * The rows of the user this browser has in the fortresses of the guard, logged out or not.
+     *
+     * @return Collection<int, stdClass>
+     */
+    protected function ofThisBrowser(Fortress $fortress, Model $user): Collection
+    {
+        $token = Session::get($this->browserTokenKey($fortress->getGuard()));
+
+        return is_string($token)
+            ? $this->scopeForGuard($fortress, $user)->where('browser_hash', hash('sha256', $token))->get(['revoked_at'])
+            : new Collection;
     }
 
     protected function revokedKey(Model $user): string
@@ -424,7 +456,7 @@ class AuthenticatedSessions
      */
     protected function browserToken(string $guard): string
     {
-        $key = "guardian.guard.{$guard}.browser-token";
+        $key = $this->browserTokenKey($guard);
         $token = Session::get($key);
 
         if (! is_string($token)) {
@@ -432,6 +464,11 @@ class AuthenticatedSessions
         }
 
         return $token;
+    }
+
+    protected function browserTokenKey(string $guard): string
+    {
+        return "guardian.guard.{$guard}.browser-token";
     }
 
     protected function sessionKey(Fortress $fortress): string

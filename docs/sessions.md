@@ -24,7 +24,7 @@ Fortress::make()->product()->default()->plugin(SessionsPlugin::make());
 
 Users see each session with its browser, IP address and last activity, and log the others out after confirming the password.
 
-- Fortresses on the same guard share the logged-in user: the page lists the sessions of its fortress, but logging one out, or all the others, ends them in every fortress of the guard. Sessions started before v0.2 are logged out only in the fortress they are listed in.
+- Fortresses on the same guard share the logged-in user: the page lists the sessions of its fortress, but logging one out, or all the others, ends them in every fortress of the guard, even those the browser had not opened yet, and the browser that did it stays logged in to all of them, like after changing the password. Sessions started before v0.2 are logged out only in the fortress they are listed in.
 - Logging out **all** the others also ends the "remember me" of every other browser.
 - Logging out **one** that used "remember me" ends that of the other browsers too, as they share the token: those log in again once their session ends.
 - A session idle for longer than `session.lifetime` leaves the list, unless it used "remember me".
