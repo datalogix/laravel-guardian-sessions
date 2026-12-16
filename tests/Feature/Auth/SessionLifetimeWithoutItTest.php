@@ -30,5 +30,5 @@ test('there is no limit by default', function () {
 });
 
 test('without a lifetime every browser may stay logged in', function () {
-    expect(app(SessionLifetime::class)->check(Guardian::getCurrentOrDefaultFortress()))->toBeTrue();
+    expect(app(SessionLifetime::class)->check(Guardian::getCurrentOrDefaultFortress(), $this->createUser()))->toBeTrue();
 });

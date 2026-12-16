@@ -15,13 +15,17 @@ use Datalogix\Guardian\Support\Requests\RequestOrigin;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Str;
+use stdClass;
 
 /**
- * Where each user is logged in. A row per session, found by a token the session keeps:
- * the session id changes, and the session store may not be the database.
+ * Where each user is logged in. A row per session and fortress, found by a token the session keeps: the
+ * session id changes, and the session store may not be the database. The rows of one browser share its
+ * `browser_hash`, as the fortresses of a guard share its login.
  */
 class AuthenticatedSessions
 {
@@ -52,6 +56,7 @@ class AuthenticatedSessions
             'authenticatable_type' => AuthenticatableType::of($user),
             'authenticatable_id' => UserAttributes::keyOf($user),
             'token_hash' => hash('sha256', $token),
+            'browser_hash' => hash('sha256', $this->browserToken($fortress->getGuard())),
             'ip_address' => $ip,
             'user_agent' => $userAgent,
             'location' => $location,
@@ -70,7 +75,8 @@ class AuthenticatedSessions
     /**
      * False once the session was logged out from elsewhere. A session without a token, logged in
      * before the feature, by a "remember me" cookie or by a fortress without it, is started here,
-     * unless the user's sessions were logged out since: it would have had a row to revoke.
+     * unless its browser was logged out since in another fortress of the guard, or the user's sessions
+     * were from another browser: it would have had a row to revoke.
      */
     public function check(Fortress $fortress, Model $user): bool
     {
@@ -204,20 +210,26 @@ class AuthenticatedSessions
             return false;
         }
 
-        return (bool) $this->withoutCurrent($this->scopeForUser($fortress, $user)->where('id', $id))->value('remembered');
+        // Its rows in the other fortresses of the guard count: the cookie is the guard's.
+        return $this->ofSameBrowser($fortress, $user, $id)?->where('remembered', true)->exists() ?? false;
     }
 
+    /**
+     * That other session in every fortress of the guard: it is logged in to all of them.
+     */
     public function revoke(Fortress $fortress, Model $user, int $id): bool
     {
         if (! $this->isAvailable()) {
             return false;
         }
 
-        return $this->withoutCurrent($this->scopeForUser($fortress, $user)->where('id', $id))
-            ->whereNull('revoked_at')
-            ->update(['revoked_at' => now(), 'updated_at' => now()]) > 0;
+        return ($this->ofSameBrowser($fortress, $user, $id)?->whereNull('revoked_at')->update(['revoked_at' => now(), 'updated_at' => now()]) ?? 0) > 0;
     }
 
+    /**
+     * In every fortress of the guard, even one the page doesn't list them in: those are logged in to all of
+     * them. Counts the browsers, not their rows.
+     */
     public function revokeOthers(Fortress $fortress, Model $user): int
     {
         if (! $this->isAvailable()) {
@@ -226,9 +238,12 @@ class AuthenticatedSessions
 
         $this->markRevoked($user);
 
-        return $this->withoutCurrent($this->scopeForUser($fortress, $user))
-            ->whereNull('revoked_at')
-            ->update(['revoked_at' => now(), 'updated_at' => now()]);
+        $query = $this->withoutCurrent($this->scopeForGuard($fortress, $user))->whereNull('revoked_at');
+        $count = (clone $query)->get(['token_hash', 'browser_hash'])->unique(fn (object $row): string => $row->browser_hash ?? $row->token_hash)->count();
+
+        $query->update(['revoked_at' => now(), 'updated_at' => now()]);
+
+        return $count;
     }
 
     /**
@@ -283,17 +298,45 @@ class AuthenticatedSessions
         $this->cache()->put($this->revokedKey($user), now()->getTimestamp(), now()->addMinutes((int) config('session.lifetime', 120)));
     }
 
+    /**
+     * Whether this session, without a token in the fortress, was logged out since it logged in: its browser in
+     * another fortress of the guard, or every session of the user from another browser.
+     */
     protected function wasRevokedSinceLogin(Fortress $fortress, Model $user): bool
     {
-        $revokedAt = $this->cache()->get($this->revokedKey($user));
+        $loggedInAt = Session::get(static::loggedInAtKey($fortress->getGuard()));
+        $loggedInAt = is_int($loggedInAt) ? $loggedInAt : null;
+        $rows = $this->ofThisBrowser($fortress, $user);
 
-        if (! is_int($revokedAt)) {
+        // The browser that logged the others out kept its rows: it stays logged in to the other fortresses of the guard.
+        if ($rows->contains(fn (object $row): bool => $row->revoked_at === null)) {
             return false;
         }
 
-        $loggedInAt = Session::get(static::loggedInAtKey($fortress->getGuard()));
+        // Logged out alone, from another fortress of the guard: a later login counts, even one starting no row.
+        $lastRevokedAt = $rows->max('revoked_at');
 
-        return ! is_int($loggedInAt) || $loggedInAt <= $revokedAt;
+        if ($lastRevokedAt !== null && ($loggedInAt === null || $loggedInAt <= Date::parse($lastRevokedAt)->getTimestamp())) {
+            return true;
+        }
+
+        $revokedAt = $this->cache()->get($this->revokedKey($user));
+
+        return is_int($revokedAt) && ($loggedInAt === null || $loggedInAt <= $revokedAt);
+    }
+
+    /**
+     * The rows of the user this browser has in the fortresses of the guard, logged out or not.
+     *
+     * @return Collection<int, stdClass>
+     */
+    protected function ofThisBrowser(Fortress $fortress, Model $user): Collection
+    {
+        $token = Session::get($this->browserTokenKey($fortress->getGuard()));
+
+        return is_string($token)
+            ? $this->scopeForGuard($fortress, $user)->where('browser_hash', hash('sha256', $token))->get(['revoked_at'])
+            : new Collection;
     }
 
     protected function revokedKey(Model $user): string
@@ -376,11 +419,56 @@ class AuthenticatedSessions
 
     protected function scopeForUser(Fortress $fortress, Model $user): Builder
     {
+        return $this->scopeForGuard($fortress, $user)->where('fortress_id', $fortress->getId());
+    }
+
+    /**
+     * Every fortress of the guard of this one: logged in to one, a browser is logged in to all of them.
+     */
+    protected function scopeForGuard(Fortress $fortress, Model $user): Builder
+    {
         return $this->query()
-            ->where('fortress_id', $fortress->getId())
             ->where('auth_guard', $fortress->getGuard())
             ->whereIn('authenticatable_type', AuthenticatableType::candidates($user))
             ->where('authenticatable_id', UserAttributes::keyOf($user));
+    }
+
+    /**
+     * The rows of the browser of that other session of the fortress, in every fortress of the guard; null when
+     * there is no such session. A row from before `browser_hash` only has itself.
+     */
+    protected function ofSameBrowser(Fortress $fortress, Model $user, int $id): ?Builder
+    {
+        $row = $this->withoutCurrent($this->scopeForUser($fortress, $user)->where('id', $id))->first(['id', 'browser_hash']);
+
+        if ($row === null) {
+            return null;
+        }
+
+        $query = $this->withoutCurrent($this->scopeForGuard($fortress, $user));
+
+        return $row->browser_hash === null ? $query->where('id', $row->id) : $query->where('browser_hash', $row->browser_hash);
+    }
+
+    /**
+     * Shared by the fortresses of the guard in this browser, kept until its session is invalidated: the tokens
+     * are one per fortress.
+     */
+    protected function browserToken(string $guard): string
+    {
+        $key = $this->browserTokenKey($guard);
+        $token = Session::get($key);
+
+        if (! is_string($token)) {
+            Session::put($key, $token = Str::random(40));
+        }
+
+        return $token;
+    }
+
+    protected function browserTokenKey(string $guard): string
+    {
+        return "guardian.guard.{$guard}.browser-token";
     }
 
     protected function sessionKey(Fortress $fortress): string

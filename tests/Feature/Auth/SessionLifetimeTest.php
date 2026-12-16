@@ -69,3 +69,38 @@ test('remember me without the time is logged out', function () {
 
     $this->withCookie($recaller->getName(), $recaller->getValue())->get('/dashboard')->assertRedirect(url('/login'));
 });
+
+test('remember me with the time of another user is logged out', function () {
+    $this->login();
+    $ofTheAttacker = collect(Cookie::getQueuedCookies())->first(fn ($cookie) => $cookie->getName() === LIFETIME_COOKIE);
+    $this->sessionEnded();
+    Cookie::flushQueuedCookies();
+
+    $this->login(remember: true);
+    $recaller = collect(Cookie::getQueuedCookies())->first(fn ($cookie) => str_starts_with($cookie->getName(), 'remember_'));
+    $this->sessionEnded();
+
+    $this->withCookie($recaller->getName(), $recaller->getValue())->withCookie(LIFETIME_COOKIE, $ofTheAttacker->getValue())
+        ->get('/dashboard')->assertRedirect(url('/login'))->assertCookieExpired(LIFETIME_COOKIE);
+    $this->assertGuest();
+});
+
+test('remember me with a time not signed is logged out', function () {
+    $this->login(remember: true);
+    $recaller = collect(Cookie::getQueuedCookies())->first(fn ($cookie) => str_starts_with($cookie->getName(), 'remember_'));
+    $this->sessionEnded();
+
+    $this->withCookie($recaller->getName(), $recaller->getValue())->withCookie(LIFETIME_COOKIE, (string) now()->getTimestamp())
+        ->get('/dashboard')->assertRedirect(url('/login'));
+    $this->assertGuest();
+});
+
+test('the time of another user in the session starts over', function () {
+    $this->login();
+    $ofAnotherUser = session('guardian.default.lifetime-started-at');
+    $this->travel(31)->days();
+    $this->login();
+    session()->put('guardian.default.lifetime-started-at', $ofAnotherUser);
+
+    $this->get('/dashboard')->assertOk();
+});

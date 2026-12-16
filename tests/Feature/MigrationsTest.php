@@ -43,3 +43,15 @@ test('a table of the application with the same name is not taken over', function
 test('the user keys are kept as strings for uuids and ulids', function () {
     expect(['varchar', 'string', 'text'])->toContain(Schema::getColumnType('guardian_authenticated_sessions', 'authenticatable_id'));
 });
+
+test('the browser of each session is added to a table of an earlier version and rolled back', function () {
+    $browserMigration = require test()->packageMigrationPaths()[1];
+
+    $browserMigration->down();
+    expect(Schema::hasColumn('guardian_authenticated_sessions', 'browser_hash'))->toBeFalse();
+
+    $browserMigration->down();
+    $browserMigration->up();
+    $browserMigration->up();
+    expect(Schema::hasColumn('guardian_authenticated_sessions', 'browser_hash'))->toBeTrue();
+});

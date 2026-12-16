@@ -8,6 +8,7 @@ use Datalogix\Guardian\AbstractPlugin;
 use Datalogix\Guardian\Enums\Framework;
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
+use Datalogix\Guardian\Support\Flow\LoginAttempt;
 use Datalogix\GuardianSessions\Features\ActiveSessionsFeature;
 use Datalogix\GuardianSessions\Framework\Inertia\Controllers\ActiveSessionsController;
 use Datalogix\GuardianSessions\Framework\Livewire\Pages\ActiveSessions;
@@ -50,12 +51,13 @@ class SessionsPlugin extends AbstractPlugin
         $fortress
             ->authenticatedPage('active-sessions', 'Active sessions', order: 40)
             ->migration(dirname(__DIR__).'/database/migrations/2026_01_01_001100_create_authenticated_sessions_table.php', $enabled)
+            ->migration(dirname(__DIR__).'/database/migrations/2026_01_01_001101_add_browser_hash_column_to_authenticated_sessions_table.php', $enabled)
             ->prunable('sessions', SessionsPrunable::class, $enabled)
             ->sessionCheck('active-sessions', fn (Model $user, Fortress $fortress) => app(AuthenticatedSessions::class)->check($fortress, $user), $enabled)
-            ->sessionCheck('absolute-lifetime', fn (Model $user, Fortress $fortress) => app(SessionLifetime::class)->check($fortress), fn (): bool => $this->getAbsoluteLifetimeDays() !== false)
-            ->afterLogin('sessions', function (): void {
+            ->sessionCheck('absolute-lifetime', fn (Model $user, Fortress $fortress) => app(SessionLifetime::class)->check($fortress, $user), fn (): bool => $this->getAbsoluteLifetimeDays() !== false)
+            ->afterLogin('sessions', function (LoginAttempt $login): void {
                 if ($this->getAbsoluteLifetimeDays() !== false) {
-                    app(SessionLifetime::class)->start($this->fortress);
+                    app(SessionLifetime::class)->start($this->fortress, $login->user);
                 }
             })
             ->logoutWarning('active-sessions', fn (): ?string => $enabled() && ! app(AuthenticatedSessions::class)->isAvailable()

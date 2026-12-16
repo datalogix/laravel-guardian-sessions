@@ -13,7 +13,7 @@ defineEnvironment(function () {
 });
 
 test('the sessions migration is loaded', function () {
-    expect(implode('|', $this->loadedMigrations()))->toContain('create_authenticated_sessions_table');
+    expect(implode('|', $this->loadedMigrations()))->toContain('create_authenticated_sessions_table')->toContain('add_browser_hash_column_to_authenticated_sessions_table');
 });
 
 test('session pruning is scheduled daily', function () {

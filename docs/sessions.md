@@ -9,7 +9,7 @@ composer require datalogix/laravel-guardian-sessions
 php artisan migrate
 ```
 
-The table comes with the page: with `activeSessions: false`, it isn't migrated.
+The table comes with the page: with `activeSessions: false`, it isn't migrated. Updating from v0.1, `php artisan migrate` adds its `browser_hash` column.
 
 ```php
 use Datalogix\GuardianSessions\SessionsPlugin;
@@ -24,6 +24,7 @@ Fortress::make()->product()->default()->plugin(SessionsPlugin::make());
 
 Users see each session with its browser, IP address and last activity, and log the others out after confirming the password.
 
+- Fortresses on the same guard share the logged-in user: the page lists the sessions of its fortress, but logging one out, or all the others, ends them in every fortress of the guard, even those the browser had not opened yet, and the browser that did it stays logged in to all of them, like after changing the password. Sessions started before v0.2 are logged out only in the fortress they are listed in.
 - Logging out **all** the others also ends the "remember me" of every other browser.
 - Logging out **one** that used "remember me" ends that of the other browsers too, as they share the token: those log in again once their session ends.
 - A session idle for longer than `session.lifetime` leaves the list, unless it used "remember me".
@@ -41,7 +42,7 @@ To ask for the login again after some days, even with "remember me":
 SessionsPlugin::make(absoluteLifetimeDays: 30)
 ```
 
-It counts for each browser since its user logged in, kept in the `guardian_{id}_lifetime` cookie. A browser brought back by "remember me" without that cookie is logged out. Like the active sessions, it is checked by the `AuthenticateSession` middleware, so only on the routes that have it.
+It counts for each browser since its user logged in, kept in the `guardian_{id}_lifetime` cookie, signed for the user and the fortress. A browser brought back by "remember me" without that cookie, or with one of another user or fortress, is logged out. Cookies from before v0.2 count as missing: a browser remembered then logs in again once its session ends. Like the active sessions, it is checked by the `AuthenticateSession` middleware, so only on the routes that have it.
 
 It works even with the page off: `SessionsPlugin::make(activeSessions: false, absoluteLifetimeDays: 30)`.
 
